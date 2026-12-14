@@ -10,21 +10,19 @@ namespace TwigCsFixer\Token;
 final class Token
 {
     // From Twig\Token
-    public const EOF_TYPE = -1;
-    public const TEXT_TYPE = 0;
-    public const BLOCK_START_TYPE = 1;
-    public const VAR_START_TYPE = 2;
-    public const BLOCK_END_TYPE = 3;
-    public const VAR_END_TYPE = 4;
-    public const NAME_TYPE = 5;
-    public const NUMBER_TYPE = 6;
-    public const STRING_TYPE = 7;
-    public const OPERATOR_TYPE = 8;
-    public const PUNCTUATION_TYPE = 9;
-    public const INTERPOLATION_START_TYPE = 10;
-    public const INTERPOLATION_END_TYPE = 11;
-    public const ARROW_TYPE = 12;
-    public const SPREAD_TYPE = 13;
+    public const EOF_TYPE = 'EOF_TYPE';
+    public const TEXT_TYPE = 'TEXT_TYPE';
+    public const BLOCK_START_TYPE = 'BLOCK_START_TYPE';
+    public const VAR_START_TYPE = 'VAR_START_TYPE';
+    public const BLOCK_END_TYPE = 'BLOCK_END_TYPE';
+    public const VAR_END_TYPE = 'VAR_END_TYPE';
+    public const NAME_TYPE = 'NAME_TYPE';
+    public const NUMBER_TYPE = 'NUMBER_TYPE';
+    public const STRING_TYPE = 'STRING_TYPE';
+    public const OPERATOR_TYPE = 'OPERATOR_TYPE';
+    public const PUNCTUATION_TYPE = 'PUNCTUATION_TYPE';
+    public const INTERPOLATION_START_TYPE = 'INTERPOLATION_START_TYPE';
+    public const INTERPOLATION_END_TYPE = 'INTERPOLATION_END_TYPE';
     // New constants
     public const DQ_STRING_START_TYPE = 'DQ_STRING_START_TYPE';
     public const DQ_STRING_END_TYPE = 'DQ_STRING_END_TYPE';
@@ -49,18 +47,34 @@ final class Token
     public const INLINE_COMMENT_TEXT_TYPE = 'INLINE_COMMENT_TEXT_TYPE';
     public const INLINE_COMMENT_WHITESPACE_TYPE = 'INLINE_COMMENT_WHITESPACE_TYPE';
     public const INLINE_COMMENT_TAB_TYPE = 'INLINE_COMMENT_TAB_TYPE';
+    public const DOC_COMMENT_START_TYPE = 'DOC_COMMENT_START_TYPE';
+    public const DOC_COMMENT_TEXT_TYPE = 'DOC_COMMENT_TEXT_TYPE';
+    public const DOC_COMMENT_WHITESPACE_TYPE = 'DOC_COMMENT_WHITESPACE_TYPE';
+    public const DOC_COMMENT_TAB_TYPE = 'DOC_COMMENT_TAB_TYPE';
+    public const DOC_COMMENT_EOL_TYPE = 'DOC_COMMENT_EOL_TYPE';
+    public const DOC_COMMENT_END_TYPE = 'DOC_COMMENT_END_TYPE';
+    public const INLINE_DOC_COMMENT_START_TYPE = 'INLINE_DOC_COMMENT_START_TYPE';
+    public const INLINE_DOC_COMMENT_TEXT_TYPE = 'INLINE_DOC_COMMENT_TEXT_TYPE';
+    public const INLINE_DOC_COMMENT_WHITESPACE_TYPE = 'INLINE_DOC_COMMENT_WHITESPACE_TYPE';
+    public const INLINE_DOC_COMMENT_TAB_TYPE = 'INLINE_DOC_COMMENT_TAB_TYPE';
     public const NAMED_ARGUMENT_SEPARATOR_TYPE = 'NAMED_ARGUMENT_SEPARATOR_TYPE';
+    public const UNARY_OPERATOR_TYPE = 'UNARY_OPERATOR_TYPE';
+    public const TERNARY_OPERATOR_TYPE = 'TERNARY_OPERATOR_TYPE';
 
     public const WHITESPACE_TOKENS = [
         self::WHITESPACE_TYPE => self::WHITESPACE_TYPE,
         self::COMMENT_WHITESPACE_TYPE => self::COMMENT_WHITESPACE_TYPE,
         self::INLINE_COMMENT_WHITESPACE_TYPE => self::INLINE_COMMENT_WHITESPACE_TYPE,
+        self::DOC_COMMENT_WHITESPACE_TYPE => self::DOC_COMMENT_WHITESPACE_TYPE,
+        self::INLINE_DOC_COMMENT_WHITESPACE_TYPE => self::INLINE_DOC_COMMENT_WHITESPACE_TYPE,
     ];
 
     public const TAB_TOKENS = [
         self::TAB_TYPE => self::TAB_TYPE,
         self::COMMENT_TAB_TYPE => self::COMMENT_TAB_TYPE,
         self::INLINE_COMMENT_TAB_TYPE => self::INLINE_COMMENT_TAB_TYPE,
+        self::DOC_COMMENT_TAB_TYPE => self::DOC_COMMENT_TAB_TYPE,
+        self::INLINE_DOC_COMMENT_TAB_TYPE => self::INLINE_DOC_COMMENT_TAB_TYPE,
     ];
 
     public const INDENT_TOKENS = self::WHITESPACE_TOKENS + self::TAB_TOKENS;
@@ -68,6 +82,7 @@ final class Token
     public const EOL_TOKENS = [
         self::EOL_TYPE => self::EOL_TYPE,
         self::COMMENT_EOL_TYPE => self::COMMENT_EOL_TYPE,
+        self::DOC_COMMENT_EOL_TYPE => self::DOC_COMMENT_EOL_TYPE,
     ];
 
     public const COMMENT_TOKENS = [
@@ -81,6 +96,16 @@ final class Token
         self::INLINE_COMMENT_TEXT_TYPE => self::INLINE_COMMENT_TEXT_TYPE,
         self::INLINE_COMMENT_WHITESPACE_TYPE => self::INLINE_COMMENT_WHITESPACE_TYPE,
         self::INLINE_COMMENT_TAB_TYPE => self::INLINE_COMMENT_TAB_TYPE,
+        self::DOC_COMMENT_START_TYPE => self::DOC_COMMENT_START_TYPE,
+        self::DOC_COMMENT_TEXT_TYPE => self::DOC_COMMENT_TEXT_TYPE,
+        self::DOC_COMMENT_WHITESPACE_TYPE => self::DOC_COMMENT_WHITESPACE_TYPE,
+        self::DOC_COMMENT_TAB_TYPE => self::DOC_COMMENT_TAB_TYPE,
+        self::DOC_COMMENT_EOL_TYPE => self::DOC_COMMENT_EOL_TYPE,
+        self::DOC_COMMENT_END_TYPE => self::DOC_COMMENT_END_TYPE,
+        self::INLINE_DOC_COMMENT_START_TYPE => self::INLINE_DOC_COMMENT_START_TYPE,
+        self::INLINE_DOC_COMMENT_TEXT_TYPE => self::INLINE_DOC_COMMENT_TEXT_TYPE,
+        self::INLINE_DOC_COMMENT_WHITESPACE_TYPE => self::INLINE_DOC_COMMENT_WHITESPACE_TYPE,
+        self::INLINE_DOC_COMMENT_TAB_TYPE => self::INLINE_DOC_COMMENT_TAB_TYPE,
     ];
 
     public const EMPTY_TOKENS = self::INDENT_TOKENS + self::EOL_TOKENS + self::COMMENT_TOKENS;
@@ -92,7 +117,7 @@ final class Token
     ];
 
     public function __construct(
-        private int|string $type,
+        private string $type,
         private readonly int $line,
         private readonly int $linePosition,
         private readonly string $filename,
@@ -101,12 +126,12 @@ final class Token
     ) {
     }
 
-    public function getType(): int|string
+    public function getType(): string
     {
         return $this->type;
     }
 
-    public function setType(int|string $type): void
+    public function setType(string $type): void
     {
         $this->type = $type;
     }
@@ -142,10 +167,10 @@ final class Token
     }
 
     /**
-     * @param int|string|array<int|string> $type
-     * @param string|string[]              $value
+     * @param string|string[] $type
+     * @param string|string[] $value
      */
-    public function isMatching(int|string|array $type, string|array $value = []): bool
+    public function isMatching(string|array $type, string|array $value = []): bool
     {
         if (!\is_array($type)) {
             $type = [$type];

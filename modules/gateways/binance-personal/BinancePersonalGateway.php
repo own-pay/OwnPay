@@ -5,6 +5,7 @@ namespace OwnPay\Modules\Gateways\BinancePersonal;
 
 use OwnPay\Gateway\GatewayAdapterInterface;
 use OwnPay\Gateway\GatewayDefaults;
+use OwnPay\Gateway\TestableConnectionInterface;
 use OwnPay\Plugin\PluginInterface;
 use OwnPay\Plugin\Capability;
 use OwnPay\Container;
@@ -12,11 +13,11 @@ use OwnPay\Event\EventManager;
 
 /**
  * Binance Personal Address Payment Gateway Adapter.
- * 
+ *
  * Implements strict type system, PCI-DSS compliance signature checking,
  * and secure backchannel payment status verification.
  */
-final class BinancePersonalGateway implements PluginInterface, GatewayAdapterInterface
+final class BinancePersonalGateway implements PluginInterface, GatewayAdapterInterface, TestableConnectionInterface
 {
     use GatewayDefaults;
 
@@ -52,10 +53,65 @@ final class BinancePersonalGateway implements PluginInterface, GatewayAdapterInt
         ];
     }
 
-    public function initiate(array $params, array $credentials): array
+    /**
+     * This gateway has no provider account to authenticate against - it just displays a wallet
+     * address and later checks payment via BscScan. Validates the wallet address format, and
+     * if a BscScan API key is configured, verifies it against BscScan's free stats endpoint
+     * (the same host verify() uses for transaction lookups).
+     *
+     * @param array<string, mixed> $credentials
+     * @return array{success: bool, message: string}
+     */
+    public function testConnection(array $credentials): array
     {
         $walletAddress = $this->getString($credentials['wallet_address'] ?? null);
-        $amount = number_format((float)$params['amount'], 4, '.', '');
+        if (!preg_match('/^0x[a-fA-F0-9]{40}$/', $walletAddress)) {
+            return ['success' => false, 'message' => 'The configured BSC Address is not a valid 0x... wallet address.'];
+        }
+
+        $apiKey = $this->getString($credentials['bscscan_api_key'] ?? null);
+        if ($apiKey === '') {
+            return ['success' => true, 'message' => 'Wallet address is valid. No BscScan API Key configured - transaction confirmation will run in simulated mode.'];
+        }
+
+        $mode = $this->getString($credentials['mode'] ?? 'sandbox');
+        $baseUrl = $mode === 'live' ? 'https://api.bscscan.com/api' : 'https://api-testnet.bscscan.com/api';
+
+        $ch = curl_init($baseUrl . '?' . http_build_query([
+            'module' => 'stats',
+            'action' => 'bnbprice',
+            'apikey' => $apiKey,
+        ]));
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT        => 10,
+        ]);
+        $response = curl_exec($ch);
+        curl_close($ch);
+
+        if ($response === false) {
+            return ['success' => false, 'message' => 'Could not reach BscScan - check the server\'s network connectivity.'];
+        }
+
+        $data = json_decode((string) $response, true);
+        $status = is_array($data) && is_scalar($data['status'] ?? null) ? (string) $data['status'] : '';
+        if ($status === '1') {
+            return ['success' => true, 'message' => 'Wallet address is valid and the BscScan API Key authenticated successfully.'];
+        }
+
+        $errMsg = is_array($data) && is_scalar($data['result'] ?? null) ? (string) $data['result'] : 'BscScan rejected the provided API Key.';
+        return ['success' => false, 'message' => $errMsg];
+    }
+
+    public function supportedCurrencies(): array { return ['BNB']; }
+
+    public function initiate(array $params, array $credentials): array
+    {
+        if (strtoupper($params['currency']) !== 'BNB') {
+            throw new \RuntimeException('Binance Personal accepts native BNB only.');
+        }
+        $walletAddress = $this->getString($credentials['wallet_address'] ?? null);
+        $amount = $this->toDecimalString($params['amount'], 18);
         $currency = strtoupper($params['currency']);
 
         $formHtml = '
@@ -85,7 +141,7 @@ final class BinancePersonalGateway implements PluginInterface, GatewayAdapterInt
                     </svg>
                 </div>
                 <h3 style="color: #f3ba2f; margin: 0; font-size: 1.6em; font-weight: 700;">BSC Wallet Transfer</h3>
-                <p style="color: #848e9c; font-size: 0.9em; margin-top: 5px;">Transfer to the address below using BNB Smart Chain (BSC/BEP20)</p>
+                <p style="color: #848e9c; font-size: 0.9em; margin-top: 5px;">Transfer to the address below using BNB Smart Chain (native BNB only)</p>
             </div>
             
             <div style="background: #2b2f36; padding: 15px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.05); margin-bottom: 20px;">
@@ -186,6 +242,7 @@ final class BinancePersonalGateway implements PluginInterface, GatewayAdapterInt
                 'success'        => $success,
                 'gateway_trx_id' => $txhash,
                 'amount'         => $expectedAmount,
+                'currency'       => 'BNB',
                 'status'         => $success ? 'completed' : 'failed',
                 'trx_id'         => $trxId,
             ];
@@ -221,12 +278,20 @@ final class BinancePersonalGateway implements PluginInterface, GatewayAdapterInt
         }
 
         $tx = $data['result'];
-        $to = strtolower($this->getString($tx['to'] ?? null));
-        $input = strtolower($this->getString($tx['input'] ?? null));
-
-        // Check if tx is directly sent to our wallet OR if our wallet is in the input data (BEP-20 token transfer)
-        $cleanWallet = str_replace('0x', '', strtolower($walletAddress));
-        $recipientMatches = ($to === strtolower($walletAddress)) || (str_contains($input, $cleanWallet));
+        // Input data is not proof of a token transfer. Only native BNB is accepted.
+        $recipientMatches = preg_match('/^0x[a-fA-F0-9]{40}$/D', $walletAddress) === 1
+            && strtolower($this->getString($tx['to'] ?? null)) === strtolower($walletAddress)
+            && strtolower($this->getString($tx['hash'] ?? null)) === strtolower($txhash)
+            && $this->getString($tx['blockNumber'] ?? null) !== '';
+        $value = $this->getString($tx['value'] ?? null);
+        $receivedAmount = '0';
+        if (preg_match('/^0x[0-9a-fA-F]{1,64}$/D', $value) === 1) {
+            $wei = '0';
+            foreach (str_split(substr($value, 2)) as $digit) {
+                $wei = bcadd(bcmul($wei, '16', 0), (string) hexdec($digit), 0);
+            }
+            $receivedAmount = bcdiv($wei, '1000000000000000000', 18);
+        }
 
         // Check receipt status (success = 1)
         $receiptUrl = $baseUrl . '?' . http_build_query([
@@ -250,19 +315,23 @@ final class BinancePersonalGateway implements PluginInterface, GatewayAdapterInt
             $txSuccess = ($receiptData['result']['status'] ?? '') === '1';
         }
 
-        $success = $recipientMatches && $txSuccess;
+        $success = $recipientMatches && $txSuccess && bccomp($receivedAmount, '0', 18) > 0;
 
         return [
             'success'        => $success,
             'gateway_trx_id' => $txhash,
-            'amount'         => $expectedAmount,
+            'amount'         => $receivedAmount,
+            'currency'       => 'BNB',
             'status'         => $success ? 'completed' : 'failed',
             'trx_id'         => $trxId,
         ];
     }
 
+    /**
+     * Fails closed: no signature verification is implemented for this gateway yet.
+     */
     public function verifyWebhook(string $rawBody, array $headers, array $credentials): bool
     {
-        return true;
+        return false;
     }
 }

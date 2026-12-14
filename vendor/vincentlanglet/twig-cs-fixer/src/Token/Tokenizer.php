@@ -5,10 +5,11 @@ declare(strict_types=1);
 namespace TwigCsFixer\Token;
 
 use Twig\Environment;
+use Twig\ExpressionParser\PrefixExpressionParserInterface;
 use Twig\Source;
 use TwigCsFixer\Environment\StubbedEnvironment;
 use TwigCsFixer\Exception\CannotTokenizeException;
-use TwigCsFixer\Report\ViolationId;
+use TwigCsFixer\Report\IgnoredViolationId;
 use Webmozart\Assert\Assert;
 
 /**
@@ -23,15 +24,18 @@ final class Tokenizer implements TokenizerInterface
     private const STATE_INTERPOLATION = 4;
     private const STATE_COMMENT = 5;
     private const STATE_INLINE_COMMENT = 6;
+    private const STATE_DOC_COMMENT = 7;
+    private const STATE_INLINE_DOC_COMMENT = 8;
 
     public const NAME_PATTERN = '[a-zA-Z_\x7f-\xff][a-zA-Z0-9_\x7f-\xff]*';
     public const NUMBER_PATTERN = '[0-9]+(?:\.[0-9]+)?([Ee][+\-][0-9]+)?';
     private const SQ_STRING_PATTERN = '[^\'\\\\]*(?:\\\\.[^\'\\\\]*)*';
     private const DQ_STRING_PATTERN = '[^#"\\\\]*(?:(?:\\\\.|#(?!\{))[^#"\\\\]*)*';
 
-    private const REGEX_EXPRESSION_START = '/({%|{#|{{)[-~]?/';
+    private const REGEX_EXPRESSION_START = '/({%|{##(?!})|{#|{{)[-~]?/';
     private const REGEX_BLOCK_END = '/[-~]?%}/A';
     private const REGEX_COMMENT_END = '/[-~]?#}/'; // Must not be anchored
+    private const REGEX_DOC_COMMENT_END = '/[-~]?##}|[-~]?#}/'; // Must not be anchored
     private const REGEX_VAR_END = '/[-~]?}}/A';
     private const REGEX_VERBATIM_END = '/{%[-~]?\s*?endverbatim\s*?[-~]?%}/A';
     private const REGEX_INTERPOLATION_START = '/#{/A';
@@ -43,12 +47,17 @@ final class Tokenizer implements TokenizerInterface
     private const REGEX_DQ_STRING_PART = '/'.self::DQ_STRING_PATTERN.'/As';
     private const REGEX_DQ_STRING_DELIM = '/"/A';
 
-    private const PUNCTUATIONS = ['(', ')', '[', ']', '{', '}', ':', '.', ',', '|'];
+    private const PUNCTUATIONS = ['(', ')', '[', ']', '{', '}', ':', ','];
 
     /**
      * @var non-empty-string
      */
     private readonly string $operatorRegex;
+
+    /**
+     * @var list<string>
+     */
+    private readonly array $unaryAlphaOperators;
 
     private int $cursor = 0;
 
@@ -70,7 +79,7 @@ final class Tokenizer implements TokenizerInterface
     private array $expressionStarters = [];
 
     /**
-     * @var array<array{int<0, 6>, array<string, string|null>}>
+     * @var array<array{int<0, 8>, array<string, string|null>}>
      */
     private array $state = [];
 
@@ -87,8 +96,7 @@ final class Tokenizer implements TokenizerInterface
 
     public function __construct(Environment $env)
     {
-        // Caching the regex.
-        $this->operatorRegex = $this->getOperatorRegex($env);
+        [$this->operatorRegex, $this->unaryAlphaOperators] = $this->precomputeOperators($env);
         $this->tokens = new Tokens();
     }
 
@@ -134,7 +142,11 @@ final class Tokenizer implements TokenizerInterface
                 case self::STATE_COMMENT:
                     $this->lexComment();
                     break;
+                case self::STATE_DOC_COMMENT:
+                    $this->lexComment(true);
+                    break;
                 case self::STATE_INLINE_COMMENT:
+                case self::STATE_INLINE_DOC_COMMENT:
                     $this->lexInlineComment();
                     break;
             }
@@ -202,7 +214,7 @@ final class Tokenizer implements TokenizerInterface
     }
 
     /**
-     * @return int<0, 6>
+     * @return int<0, 8>
      */
     private function getState(): int
     {
@@ -212,7 +224,7 @@ final class Tokenizer implements TokenizerInterface
     }
 
     /**
-     * @param int<0, 6> $state
+     * @param int<0, 8> $state
      */
     private function pushState(int $state): void
     {
@@ -285,7 +297,7 @@ final class Tokenizer implements TokenizerInterface
         ++$this->currentExpressionStarter;
     }
 
-    private function pushToken(int|string $type, string $value = '', ?Token $relatedToken = null): Token
+    private function pushToken(string $type, string $value = '', ?Token $relatedToken = null): Token
     {
         $token = new Token(
             $type,
@@ -324,7 +336,6 @@ final class Tokenizer implements TokenizerInterface
     {
         $currentCode = $this->code[$this->cursor];
         $nextToken = $this->code[$this->cursor + 1] ?? '';
-        $next2Token = $this->code[$this->cursor + 2] ?? '';
 
         if (1 === preg_match('/\t/', $currentCode)) {
             $this->lexTab();
@@ -332,12 +343,6 @@ final class Tokenizer implements TokenizerInterface
             $this->lexWhitespace();
         } elseif (1 === preg_match("/^\r\n?|^\n/", $currentCode.$nextToken, $match)) {
             $this->lexEOL($match[0]);
-        } elseif ('.' === $currentCode && '.' === $nextToken && '.' === $next2Token) {
-            // NEXT_MAJOR: Should be an OPERATOR_TYPE like in Twig 3.21+
-            $this->lexSpread();
-        } elseif ('=' === $currentCode && '>' === $nextToken) {
-            // NEXT_MAJOR: Should be an OPERATOR_TYPE like in Twig 3.21+
-            $this->lexArrowFunction();
         } elseif (1 === preg_match($this->operatorRegex, $this->code, $match, 0, $this->cursor)) {
             $this->lexOperator($match[0]);
         } elseif (1 === preg_match(self::REGEX_NAME, $this->code, $match, 0, $this->cursor)) {
@@ -352,7 +357,11 @@ final class Tokenizer implements TokenizerInterface
         } elseif (1 === preg_match(self::REGEX_DQ_STRING_DELIM, $this->code, $match, 0, $this->cursor)) {
             $this->lexStartDqString();
         } elseif ('#' === $currentCode) {
-            $this->lexStartInlineComment();
+            if ('#' === $nextToken) {
+                $this->lexStartInlineDocComment();
+            } else {
+                $this->lexStartInlineComment();
+            }
         } else {
             throw CannotTokenizeException::unexpectedCharacter($currentCode, $this->line);
         }
@@ -395,16 +404,19 @@ final class Tokenizer implements TokenizerInterface
     /**
      * @throws CannotTokenizeException
      */
-    private function lexComment(): void
+    private function lexComment(bool $isDocumentation = false): void
     {
-        preg_match(self::REGEX_COMMENT_END, $this->code, $match, \PREG_OFFSET_CAPTURE, $this->cursor);
+        $regex = $isDocumentation ? self::REGEX_DOC_COMMENT_END : self::REGEX_COMMENT_END;
+        preg_match($regex, $this->code, $match, \PREG_OFFSET_CAPTURE, $this->cursor);
 
         if (!isset($match[0])) {
             throw CannotTokenizeException::unclosedComment($this->line);
         }
         if ($match[0][1] === $this->cursor) {
+            $endType = $isDocumentation ? Token::DOC_COMMENT_END_TYPE : Token::COMMENT_END_TYPE;
+
             $this->processIgnoredViolations();
-            $this->pushToken(Token::COMMENT_END_TYPE, $match[0][0]);
+            $this->pushToken($endType, $match[0][0]);
             $this->popState();
         } else {
             if (!$this->hasStateParam('ignoredViolations')) {
@@ -493,6 +505,10 @@ final class Tokenizer implements TokenizerInterface
                 $this->pushToken(Token::COMMENT_TEXT_TYPE, $value);
             } elseif (self::STATE_INLINE_COMMENT === $this->getState()) {
                 $this->pushToken(Token::INLINE_COMMENT_TEXT_TYPE, $value);
+            } elseif (self::STATE_DOC_COMMENT === $this->getState()) {
+                $this->pushToken(Token::DOC_COMMENT_TEXT_TYPE, $value);
+            } elseif (self::STATE_INLINE_DOC_COMMENT === $this->getState()) {
+                $this->pushToken(Token::INLINE_DOC_COMMENT_TEXT_TYPE, $value);
             } else {
                 $this->pushToken(Token::TEXT_TYPE, $value);
             }
@@ -516,7 +532,10 @@ final class Tokenizer implements TokenizerInterface
         }
 
         $expressionStarter = $this->getExpressionStarter();
-        if ('{#' === $expressionStarter['match']) {
+        if ('{##' === $expressionStarter['match']) {
+            $state = self::STATE_DOC_COMMENT;
+            $tokenType = Token::DOC_COMMENT_START_TYPE;
+        } elseif ('{#' === $expressionStarter['match']) {
             $state = self::STATE_COMMENT;
             $tokenType = Token::COMMENT_START_TYPE;
         } elseif ('{%' === $expressionStarter['match']) {
@@ -539,6 +558,12 @@ final class Tokenizer implements TokenizerInterface
     {
         $this->pushToken(Token::INLINE_COMMENT_START_TYPE, '#');
         $this->pushState(self::STATE_INLINE_COMMENT);
+    }
+
+    private function lexStartInlineDocComment(): void
+    {
+        $this->pushToken(Token::INLINE_DOC_COMMENT_START_TYPE, '##');
+        $this->pushState(self::STATE_INLINE_DOC_COMMENT);
     }
 
     private function lexStartDqString(): void
@@ -568,6 +593,10 @@ final class Tokenizer implements TokenizerInterface
             $this->pushToken(Token::COMMENT_TAB_TYPE, $whitespace);
         } elseif (self::STATE_INLINE_COMMENT === $this->getState()) {
             $this->pushToken(Token::INLINE_COMMENT_TAB_TYPE, $whitespace);
+        } elseif (self::STATE_DOC_COMMENT === $this->getState()) {
+            $this->pushToken(Token::DOC_COMMENT_TAB_TYPE, $whitespace);
+        } elseif (self::STATE_INLINE_DOC_COMMENT === $this->getState()) {
+            $this->pushToken(Token::INLINE_DOC_COMMENT_TAB_TYPE, $whitespace);
         } else {
             $this->pushToken(Token::TAB_TYPE, $whitespace);
         }
@@ -586,6 +615,10 @@ final class Tokenizer implements TokenizerInterface
             $this->pushToken(Token::COMMENT_WHITESPACE_TYPE, $whitespace);
         } elseif (self::STATE_INLINE_COMMENT === $this->getState()) {
             $this->pushToken(Token::INLINE_COMMENT_WHITESPACE_TYPE, $whitespace);
+        } elseif (self::STATE_DOC_COMMENT === $this->getState()) {
+            $this->pushToken(Token::DOC_COMMENT_WHITESPACE_TYPE, $whitespace);
+        } elseif (self::STATE_INLINE_DOC_COMMENT === $this->getState()) {
+            $this->pushToken(Token::INLINE_DOC_COMMENT_WHITESPACE_TYPE, $whitespace);
         } else {
             $this->pushToken(Token::WHITESPACE_TYPE, $whitespace);
         }
@@ -595,7 +628,9 @@ final class Tokenizer implements TokenizerInterface
     {
         if (self::STATE_COMMENT === $this->getState()) {
             $this->pushToken(Token::COMMENT_EOL_TYPE, $eol);
-        } elseif (self::STATE_INLINE_COMMENT === $this->getState()) {
+        } elseif (self::STATE_DOC_COMMENT === $this->getState()) {
+            $this->pushToken(Token::DOC_COMMENT_EOL_TYPE, $eol);
+        } elseif (\in_array($this->getState(), [self::STATE_INLINE_COMMENT, self::STATE_INLINE_DOC_COMMENT], true)) {
             $this->pushToken(Token::EOL_TYPE, $eol);
             $this->popState();
         } else {
@@ -605,24 +640,10 @@ final class Tokenizer implements TokenizerInterface
         $this->lastEOL = $this->cursor;
     }
 
-    private function lexSpread(): void
-    {
-        $this->pushToken(Token::SPREAD_TYPE, '...');
-    }
-
-    private function lexArrowFunction(): void
-    {
-        $this->pushToken(Token::ARROW_TYPE, '=>');
-    }
-
     private function lexOperator(string $operator): void
     {
         if ('?' === $operator) {
-            $token = $this->pushToken(Token::OPERATOR_TYPE, $operator);
-            $this->bracketsAndTernary[] = $token;
-        } elseif (':' === $operator && $this->isInTernary()) {
-            $bracket = array_pop($this->bracketsAndTernary);
-            $this->pushToken(Token::OPERATOR_TYPE, $operator, $bracket);
+            $this->lexTernary($operator);
         } elseif ('=' === $operator) {
             if (
                 self::STATE_BLOCK !== $this->getState()
@@ -650,7 +671,51 @@ final class Tokenizer implements TokenizerInterface
 
             $this->pushToken(Token::OPERATOR_TYPE, $operator);
         } else {
-            $this->pushToken(Token::OPERATOR_TYPE, $operator);
+            $previousToken = $this->lastNonEmptyToken;
+            Assert::notNull($previousToken, 'An operator cannot be the first non empty token.');
+
+            $isUnary = $previousToken->isMatching([
+                // {{ 1 * -2 }}
+                Token::OPERATOR_TYPE,
+                // {{ -2 }}
+                Token::VAR_START_TYPE,
+                // {% if -2 ... %}
+                Token::BLOCK_NAME_TYPE,
+                // {{ foo ? -1 : -2 }}
+                Token::TERNARY_OPERATOR_TYPE,
+                // {{ string[:-1] }}
+                Token::UNARY_OPERATOR_TYPE,
+            ])
+            // {{ 1 + (-2) }}
+            || $previousToken->isMatching(Token::PUNCTUATION_TYPE, ['(', '[', '{', ':', ',']);
+
+            // A word-based token that is not a known unary operator is a name used as a variable
+            // e.g. `{% for row in matches %}` where `matches` is the iterable, not the operator
+            if ($isUnary && ctype_alpha($operator[0]) && !\in_array($operator, $this->unaryAlphaOperators, true)) {
+                $this->lexName($operator);
+
+                return;
+            }
+
+            $this->pushToken(
+                $isUnary ? Token::UNARY_OPERATOR_TYPE : Token::OPERATOR_TYPE,
+                $operator,
+            );
+        }
+    }
+
+    private function lexTernary(string $operator): void
+    {
+        if ('?' === $operator) {
+            $token = $this->pushToken(Token::TERNARY_OPERATOR_TYPE, $operator);
+            $this->bracketsAndTernary[] = $token;
+        } elseif (':' === $operator) {
+            $ternary = array_pop($this->bracketsAndTernary);
+            $this->pushToken(Token::TERNARY_OPERATOR_TYPE, $operator, $ternary);
+        } else {
+            // @codeCoverageIgnoreStart
+            throw new \LogicException(\sprintf('Unexpected ternary operator "%s".', $operator));
+            // @codeCoverageIgnoreEnd
         }
     }
 
@@ -665,7 +730,7 @@ final class Tokenizer implements TokenizerInterface
 
             if ($lastNonEmptyToken->isMatching(Token::BLOCK_NAME_TYPE, 'macro')) {
                 $this->pushToken(Token::MACRO_NAME_TYPE, $name);
-            } elseif ($lastNonEmptyToken->isMatching(Token::PUNCTUATION_TYPE, '|')) {
+            } elseif ($lastNonEmptyToken->isMatching(Token::OPERATOR_TYPE, '|')) {
                 $this->pushToken(Token::FILTER_NAME_TYPE, $name);
             } elseif ($lastNonEmptyToken->isMatching(Token::OPERATOR_TYPE, ['is', 'is not'])) {
                 $this->pushToken(Token::TEST_NAME_TYPE, $name);
@@ -717,7 +782,7 @@ final class Tokenizer implements TokenizerInterface
         if ($this->isInTernary()) {
             if (':' === $currentCode) {
                 // This is a ternary instead
-                $this->lexOperator($currentCode);
+                $this->lexTernary($currentCode);
 
                 return;
             }
@@ -780,14 +845,16 @@ final class Tokenizer implements TokenizerInterface
     }
 
     /**
-     * @return non-empty-string
+     * @return array{non-empty-string, list<string>}
      */
-    private function getOperatorRegex(Environment $env): string
+    private function precomputeOperators(Environment $env): array
     {
         if (StubbedEnvironment::satisfiesTwigVersion(3, 21)) {
             $expressionParsers = [];
+            $unaryAlphaOperators = [];
             // @phpstan-ignore-next-line method.internal
             foreach ($env->getExpressionParsers() as $expressionParser) {
+                $isUnary = $expressionParser instanceof PrefixExpressionParserInterface;
                 foreach ([$expressionParser->getName(), ...$expressionParser->getAliases()] as $name) {
                     // Avoid conflict with PUNCTUATION_TYPE
                     if (\in_array($name, self::PUNCTUATIONS, true)) {
@@ -795,6 +862,10 @@ final class Tokenizer implements TokenizerInterface
                     }
 
                     $expressionParsers[] = $name;
+
+                    if ($isUnary && '' !== $name && ctype_alpha($name[0])) {
+                        $unaryAlphaOperators[] = $name;
+                    }
                 }
             }
         } else {
@@ -804,11 +875,12 @@ final class Tokenizer implements TokenizerInterface
             // @phpstan-ignore-next-line method.notFound, argument.type
             $binaryOperators = array_keys($env->getBinaryOperators());
             $expressionParsers = [...$unaryOperators, ...$binaryOperators];
+            $unaryAlphaOperators = array_values(array_filter($unaryOperators, static fn ($op) => \is_string($op) && '' !== $op && ctype_alpha($op[0])));
             // @codeCoverageIgnoreEnd
         }
 
         /** @var string[] $operators */
-        $operators = ['=', '?', '?:', '?.', ...$expressionParsers];
+        $operators = ['=', '.', '|', '?', '?:', '?.', '=>', '...', ...$expressionParsers];
         $lengthByOperator = [];
         foreach ($operators as $operator) {
             $lengthByOperator[$operator] = \strlen($operator);
@@ -835,7 +907,7 @@ final class Tokenizer implements TokenizerInterface
             $regex[] = $r;
         }
 
-        return '/'.implode('|', $regex).'/A';
+        return ['/'.implode('|', $regex).'/A', $unaryAlphaOperators];
     }
 
     private function extractIgnoredViolations(string $comment): void
@@ -867,7 +939,7 @@ final class Tokenizer implements TokenizerInterface
         };
 
         if ('' === $ignoredViolations) {
-            $this->tokens->addIgnoredViolation(ViolationId::fromString($ignoredViolations, $line));
+            $this->tokens->addIgnoredViolation(IgnoredViolationId::fromString($ignoredViolations, $line));
 
             return;
         }
@@ -877,7 +949,7 @@ final class Tokenizer implements TokenizerInterface
             if ('' === $ignoredViolation) {
                 continue;
             }
-            $this->tokens->addIgnoredViolation(ViolationId::fromString($ignoredViolation, $line));
+            $this->tokens->addIgnoredViolation(IgnoredViolationId::fromString($ignoredViolation, $line));
         }
     }
 }

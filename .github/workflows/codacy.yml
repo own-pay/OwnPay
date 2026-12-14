@@ -26,7 +26,7 @@ jobs:
     steps:
       # Checkout the repository to the GitHub Actions runner
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # Execute Codacy Analysis CLI and generate a SARIF output with the security issues identified during the analysis.
       #
@@ -57,7 +57,7 @@ jobs:
       # hangs, network stall while pulling a Docker image, etc.). 25 minutes
       # is comfortably above the observed ~17-minute full run on OwnPay.
       - name: Run Codacy Analysis CLI
-        uses: codacy/codacy-analysis-cli-action@v4
+        uses: codacy/codacy-analysis-cli-action@562ee3e92b8e92df8b67e0a5ff8aa8e261919c08 # v4
         with:
           # Check https://github.com/codacy/codacy-analysis-cli#project-token to get your project token from your Codacy repository
           # You can also omit the token and run the tools that support default configurations
@@ -105,11 +105,51 @@ jobs:
           echo "results.sarif is present ($(wc -c < results.sarif) bytes) and valid JSON."
           echo "valid=true" >> "$GITHUB_OUTPUT"
 
+      # CodeQL upload-sarif now rejects SARIF files containing multiple runs
+      # that resolve to the same category. Codacy can emit many runs and often
+      # omits automationDetails.id, so we normalize each run to a unique id.
+      - name: Ensure unique SARIF run categories
+        if: always() && steps.verify_sarif.outputs.valid == 'true'
+        run: |
+          python3 - <<'PY'
+          import json
+
+          path = "results.sarif"
+          with open(path, "r", encoding="utf-8") as f:
+              sarif = json.load(f)
+
+          runs = sarif.get("runs", [])
+          used = set()
+
+          for idx, run in enumerate(runs, start=1):
+              automation = run.get("automationDetails")
+              if not isinstance(automation, dict):
+                  automation = {}
+
+              raw_id = automation.get("id")
+              base_id = str(raw_id).strip() if raw_id else ""
+              if not base_id:
+                  base_id = f"codacy/run-{idx}"
+
+              candidate = base_id
+              suffix = 2
+              while candidate in used:
+                  candidate = f"{base_id}-{suffix}"
+                  suffix += 1
+
+              automation["id"] = candidate
+              run["automationDetails"] = automation
+              used.add(candidate)
+
+          with open(path, "w", encoding="utf-8") as f:
+              json.dump(sarif, f, ensure_ascii=False)
+          PY
+
       # Upload the SARIF file generated in the previous step.
       # CodeQL Action v4 is required — v3 is being deprecated in December 2026
       # (see https://github.blog/changelog/2025-10-28-upcoming-deprecation-of-codeql-action-v3/).
       - name: Upload SARIF results file
-        uses: github/codeql-action/upload-sarif@v4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           sarif_file: results.sarif
         # Only upload when the verify step explicitly confirmed the SARIF

@@ -7,6 +7,7 @@ use OwnPay\Container;
 use OwnPay\Http\Request;
 use OwnPay\Http\Response;
 use OwnPay\Event\EventManager;
+use OwnPay\Middleware\PermissionMiddleware;
 use OwnPay\Service\Admin\AdminSession;
 use OwnPay\Service\Auth\AuthSessionService;
 use OwnPay\Service\System\AuditService;
@@ -159,7 +160,21 @@ final class AuthController
         }
 
         $this->audit->log('login.success', 'user', $userId);
-        return Response::redirect('/admin');
+        // Mirror the 2FA path: a superadmin may hold no role permissions at all,
+        // and must not be treated as an account with no admin access.
+        $landingPath = $this->session->isSuperadmin()
+            ? '/admin'
+            : $this->resolvePostLoginPath($this->auth->currentPermissions(), $this->session->activeBrandId());
+        if ($landingPath === null) {
+            $this->auth->logout();
+            $loginSlug = $this->resolveLoginSlug();
+            return $this->renderAdminPage('page/login.twig', [
+                'login_url' => '/' . $loginSlug,
+                'error'     => 'Your account has no active admin permissions. Contact an administrator.',
+                'old_email' => $email,
+            ]);
+        }
+        return Response::redirect($landingPath);
     }
 
     /**
@@ -219,6 +234,33 @@ final class AuthController
         $cache = $this->c->has(\OwnPay\Cache\CacheInterface::class)
             ? $this->c->get(\OwnPay\Cache\CacheInterface::class)
             : null;
+
+        // SECURITY (audit SEC-7): close the TOTP replay race. The previous code
+        // did get -> verifyTotp -> set in three separate cache round-trips, so
+        // two concurrent requests with the same observed TOTP code could both
+        // read lastUsedWindow=0, both pass verifyTotp against the same time
+        // slice, and both proceed to startSession(). A single observed code
+        // could therefore be used twice.
+        //
+        // Fix: atomically claim a per-(user, submitted-code) lock via
+        // CacheInterface::add() BEFORE running verifyTotp. add() is implemented
+        // atomically in both FileCache (fopen "x") and RedisCache (SET NX).
+        // If the lock already exists, the same code has already been submitted
+        // (in-flight or recently consumed) and we reject as a replay.
+        //
+        // The lock TTL (120s) comfortably exceeds the ±1 step (30s) drift
+        // window so a code cannot be re-used even across slice boundaries. The
+        // pre-existing per-user lastUsedWindow mechanism is retained as
+        // defence-in-depth (it still prevents a slice consumed by code A from
+        // being accepted by a different code B submitted later in the same
+        // window).
+        $codeLockKey = 'totp_code_lock_' . $userIdFromDb . '_' . hash('sha256', $code);
+        if ($cache instanceof \OwnPay\Cache\CacheInterface) {
+            if (!$cache->add($codeLockKey, 1, 120)) {
+                return $this->renderAdminPage('page/2fa.twig', ['error' => 'This 2FA code has already been used. Please wait for a new code and try again.']);
+            }
+        }
+
         $lastUsedWindow = 0;
         if ($cache instanceof \OwnPay\Cache\CacheInterface) {
             $storedWindow = $cache->get($replayKey);
@@ -226,6 +268,13 @@ final class AuthController
         }
 
         if (!\OwnPay\Middleware\TwoFactorMiddleware::verifyTotp($decryptedSecret, $code, 1, $lastUsedWindow)) {
+            // Verification failed - release the per-code lock so the user can
+            // retry with a fresh code. A wrong code should not permanently
+            // consume the slot for the next 120 seconds. (If $cache was not
+            // available, no lock was acquired and there is nothing to release.)
+            if ($cache instanceof \OwnPay\Cache\CacheInterface) {
+                $cache->delete($codeLockKey);
+            }
             return $this->renderAdminPage('page/2fa.twig', ['error' => 'Invalid or expired 2FA code. Please try again.']);
         }
 
@@ -252,7 +301,72 @@ final class AuthController
         $this->events->doAction('auth.login.success', $user);
         $this->audit->log('login.2fa_verified', 'user', $userIdFromDb);
 
-        return Response::redirect('/admin');
+        $landingPath = $this->session->isSuperadmin()
+            ? '/admin'
+            : $this->resolvePostLoginPath($this->auth->currentPermissions(), $this->session->activeBrandId());
+        if ($landingPath === null) {
+            $this->auth->logout();
+            return $this->renderAdminPage('page/login.twig', [
+                'login_url' => '/' . $this->resolveLoginSlug(),
+                'error' => 'Your account has no active admin permissions. Contact an administrator.',
+                'old_email' => $userEmail,
+            ]);
+        }
+        return Response::redirect($landingPath);
+    }
+
+    /**
+     * Selects the first administrative page the authenticated role can access.
+     *
+     * Roles may intentionally omit dashboard.view, so always redirecting to
+     * /admin causes a valid staff login to end on a 403 page.
+     *
+     * @param array<int, string> $permissions The role permissions from the session.
+     * @param int|null $activeBrandId Active brand id from the session; 0 is the global view.
+     * @return string|null A permitted landing path, or null when the role has no admin access.
+     */
+    private function resolvePostLoginPath(array $permissions, ?int $activeBrandId): ?string
+    {
+        $landingRoutes = [
+            ['dashboard.view', '/admin'],
+            ['transactions.view', '/admin/transactions'],
+            ['invoices.view', '/admin/invoices'],
+            ['payment_links.view', '/admin/payment-links'],
+            ['customers.view', '/admin/customers'],
+            ['gateways.view', '/admin/gateways'],
+            ['staff.view', '/admin/staff'],
+            ['brands.view', '/admin/brands'],
+            ['settings.view', '/admin/settings'],
+            ['api_keys.view', '/admin/api-keys'],
+            // The webhook CRUD screens live under /admin/developer (api_keys.view),
+            // so webhooks.view alone can only open the delivery log.
+            ['webhooks.view', '/admin/webhooks/events'],
+            ['sms.view', '/admin/sms-center'],
+            ['devices.view', '/admin/devices'],
+            ['plugins.view', '/admin/plugins'],
+            ['domains.view', '/admin/domains'],
+            ['system.reports', '/admin/reports'],
+            ['system.audit', '/admin/activities'],
+            ['system.update', '/admin/system-update'],
+            ['system.balance', '/admin/balance-verification'],
+            ['admin.access', '/admin/my-account'],
+        ];
+
+        foreach ($landingRoutes as [$permission, $path]) {
+            if (!in_array($permission, $permissions, true)) {
+                continue;
+            }
+            // PermissionMiddleware bounces a brand-view session off these
+            // routes to /admin, which needs dashboard.view — a role holding
+            // only system.update would land on a 403 instead of a page it can
+            // open. Only the global view (0) may use them.
+            if ($activeBrandId !== 0 && in_array($path, PermissionMiddleware::GLOBAL_ONLY_PREFIXES, true)) {
+                continue;
+            }
+            return $path;
+        }
+
+        return null;
     }
 
     /**
@@ -268,6 +382,7 @@ final class AuthController
         $supportEmailStr = is_string($supportEmail) ? $supportEmail : '';
         return $this->renderAdminPage('page/forgot.twig', [
             'support_email' => $supportEmailStr,
+            'login_url'     => '/' . $this->resolveLoginSlug(),
         ]);
     }
 
@@ -287,7 +402,8 @@ final class AuthController
 
         if ($email === '') {
             return $this->renderAdminPage('page/forgot.twig', [
-                'error' => 'Please enter your email address.',
+                'error'     => 'Please enter your email address.',
+                'login_url' => '/' . $this->resolveLoginSlug(),
             ]);
         }
 
@@ -298,7 +414,8 @@ final class AuthController
         $this->events->doAction('auth.forgot_password', ['email' => $email]);
 
         return $this->renderAdminPage('page/forgot.twig', [
-            'success' => 'If an account exists for that email, a password reset link has been sent. It expires in 1 hour.',
+            'success'   => 'If an account exists for that email, a password reset link has been sent. It expires in 1 hour.',
+            'login_url' => '/' . $this->resolveLoginSlug(),
         ]);
     }
 
@@ -316,12 +433,16 @@ final class AuthController
 
         if (!$this->passwordReset()->tokenIsValid($token)) {
             return $this->renderAdminPage('page/reset.twig', [
-                'invalid' => true,
-                'error'   => 'This password reset link is invalid or has expired. Please request a new one.',
+                'invalid'   => true,
+                'error'     => 'This password reset link is invalid or has expired. Please request a new one.',
+                'login_url' => '/' . $this->resolveLoginSlug(),
             ]);
         }
 
-        return $this->renderAdminPage('page/reset.twig', ['token' => $token]);
+        return $this->renderAdminPage('page/reset.twig', [
+            'token'     => $token,
+            'login_url' => '/' . $this->resolveLoginSlug(),
+        ]);
     }
 
     /**
@@ -347,15 +468,22 @@ final class AuthController
             // resetPassword() always returns 'error' on failure, so it is safe to read directly here.
             $tokenAlive = $this->passwordReset()->tokenIsValid($token);
             return $this->renderAdminPage('page/reset.twig', [
-                'token'   => $tokenAlive ? $token : '',
-                'invalid' => !$tokenAlive,
-                'error'   => $result['error'],
+                'token'     => $tokenAlive ? $token : '',
+                'invalid'   => !$tokenAlive,
+                'error'     => $result['error'],
+                'login_url' => '/' . $this->resolveLoginSlug(),
             ]);
         }
 
         $this->audit->log('password_reset.completed', 'user', null);
         $this->session->flashSuccess('Your password has been reset. Please sign in with your new password.');
-        return Response::redirect('/login');
+        // Use the dynamic login slug (SEC-19): every other redirect in this
+        // controller uses resolveLoginSlug() to honour the admin-configurable
+        // login URL (e.g. /secret-login). Hardcoding '/login' here meant that
+        // if the admin changed the slug, a user who just reset their password
+        // landed on a 404 - and may have believed the reset failed, retrying
+        // with the now-consumed token and getting a 'link expired' error.
+        return Response::redirect('/' . $this->resolveLoginSlug());
     }
 
     /**
