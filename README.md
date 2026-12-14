@@ -24,21 +24,13 @@
 
 <br />
 
-[**🌐 Website**](https://ownpay.org) &nbsp;·&nbsp; [**📖 API Reference**](https://docs.ownpay.org) &nbsp;·&nbsp; [**🎓 Docs**](https://ownpay.org/docs) &nbsp;·&nbsp; [**🧩 Plugins**](https://plugins.ownpay.org) &nbsp;·&nbsp; [**📰 Blog**](https://blog.ownpay.org) &nbsp;·&nbsp; [**▶️ Demo**](https://demo.ownpay.org/login)
+[**🌐 Website**](https://ownpay.org) &nbsp;·&nbsp; [**📖 API Reference**](https://ownpay.org/docs/api/overview) &nbsp;·&nbsp; [**🎓 Docs**](https://ownpay.org/docs) &nbsp;·&nbsp; [**🧩 Plugins**](https://plugins.ownpay.org) &nbsp;·&nbsp; [**📰 Blog**](https://blog.ownpay.org) &nbsp;·&nbsp; [**▶️ Demo**](https://demo.ownpay.org/login)
 
 <br />
 
 [![Download v0.2.0 Beta](https://img.shields.io/badge/%E2%AC%87%EF%B8%8F%20Download%20v0.2.0%20Beta-0066FF?style=for-the-badge&logo=github&logoColor=white)](https://github.com/own-pay/OwnPay/releases/latest)&nbsp;&nbsp;
 [![Deploy Guide](https://img.shields.io/badge/%F0%9F%9A%80%20Deploy%20to%20Your%20Server-111111?style=for-the-badge)](#-deploy-to-your-server)&nbsp;&nbsp;
 [![Star this repo](https://img.shields.io/badge/%E2%AD%90%20Star%20this%20repo-111111?style=for-the-badge&logo=github&logoColor=white)](https://github.com/own-pay/OwnPay)
-
-</div>
-
-<br />
-
-<div align="center">
-
-[![ELITE SPONSOR](https://img.shields.io/badge/%E2%9A%A1%20ELITE%20SPONSOR-FFB800?style=flat-square&labelColor=111111)](https://namepart.com) &nbsp; <a href="https://namepart.com"><img src="https://ownpay.org/assets/img/sponsors/namepart_logo.png" height="22" alt="Namepart" /></a> &nbsp; **[Namepart](https://namepart.com)** — Powering open-source fintech infrastructure. &nbsp; <sub>[Become a Sponsor →](https://ownpay.org/donate)</sub>
 
 </div>
 
@@ -215,7 +207,7 @@ Point your web server's root at **`public/`** and route all requests to `public/
 
 </details>
 
-<div align="center"><sub>📖 Full production deployment, hardening & scaling docs → <a href="https://docs.ownpay.org">docs.ownpay.org</a></sub></div>
+<div align="center"><sub>📖 Full production deployment, hardening & scaling docs → <a href="https://ownpay.org/docs">docs.ownpay.org</a></sub></div>
 
 ---
 
@@ -296,8 +288,8 @@ composer lint       # Twig + JS + CSS
 | Resource | Where | What you'll find |
 |:---|:---|:---|
 | 🌐 **Website** | [ownpay.org](https://ownpay.org) | Product overview & download |
-| 📖 **Developer Docs / API** | [docs.ownpay.org](https://docs.ownpay.org) | REST API reference |
-| 🎓 **Learn / Guides** | [learn.ownpay.org](https://ownpay.org/docs) | Step-by-step tutorials, how-tos, deployment & integration |
+| 📖 **Developer Docs / API** | [ownpay.org/docs/api](https://ownpay.org/docs/api/overview) | REST API reference |
+| 🎓 **Learn / Guides / Docs** | [ownpay.org/docs](https://ownpay.org/docs) | Step-by-step tutorials, how-tos, deployment & integration |
 | 🧩 **Plugins** | [plugin.ownpay.org](https://plugins.ownpay.org) | Gateway & plugins catalog |
 | 📰 **Blog & Updates** | [blog.ownpay.org](https://blog.ownpay.org) | Releases, changelog & announcements |
 | ▶️ **Live Demo** | [demo.ownpay.org](https://demo.ownpay.org) | Try it without installing |
@@ -480,7 +472,7 @@ The core platform is, and will always remain, free and open source.
 
 <sub>
 <a href="https://ownpay.org">ownpay.org</a> &nbsp;·&nbsp;
-<a href="https://docs.ownpay.org">docs</a> &nbsp;·&nbsp;
+<a href="https://ownpay.org/docs">docs</a> &nbsp;·&nbsp;
 <a href="https://ownpay.org/docs">learn</a> &nbsp;·&nbsp;
 <a href="https://plugins.ownpay.org">plugins</a> &nbsp;·&nbsp;
 <a href="https://blog.ownpay.org">blog</a> &nbsp;·&nbsp;
