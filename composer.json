@@ -6,6 +6,7 @@
   "require": {
     "php": "^8.4",
     "ext-bcmath": "*",
+    "ext-dom": "*",
     "ext-json": "*",
     "ext-mbstring": "*",
     "ext-openssl": "*",

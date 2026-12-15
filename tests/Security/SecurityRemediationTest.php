@@ -113,15 +113,42 @@ final class SecurityRemediationTest extends TestCase
         $this->assertSame('success', $resTest['status']);
     }
 
-    public function test_filesystem_service_allows_safe_svg(): void
+    #[DataProvider('provideSafeSvgPayloads')]
+    public function test_filesystem_service_allows_safe_svg(string $safeSvg): void
     {
         $fs = new FilesystemService($this->tempDir);
         $reflection = new \ReflectionClass(FilesystemService::class);
         $method = $reflection->getMethod('isSvgMalicious');
         $method->setAccessible(true);
 
-        $safeSvg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>';
-        $this->assertFalse($method->invoke($fs, $safeSvg));
+        $this->assertFalse($method->invoke($fs, $safeSvg), "SVG should be accepted: " . $safeSvg);
+    }
+
+    public static function provideSafeSvgPayloads(): array
+    {
+        $png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+        return [
+            'plain shape' => ['<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>'],
+            'xml declaration, gradient and fragment reference' => ['<?xml version="1.0" encoding="UTF-8"?>'
+                . '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 10 10">'
+                . '<defs><linearGradient id="g"><stop offset="0" stop-color="#fff"/></linearGradient>'
+                . '<path id="p" d="M0 0h10v10z"/></defs>'
+                . '<use xlink:href="#p" fill="url(#g)"/><text x="1" y="9" style="font-weight:bold">On</text></svg>'],
+            'inkscape export with editor metadata' => ['<svg xmlns="http://www.w3.org/2000/svg"'
+                . ' xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"'
+                . ' xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"'
+                . ' xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                . '<sodipodi:namedview inkscape:zoom="1"/><metadata><rdf:RDF><dc:title>Logo</dc:title></rdf:RDF></metadata>'
+                . '<g inkscape:label="Layer 1" inkscape:groupmode="layer"><circle r="4"/></g></svg>'],
+            'embedded raster image' => ['<svg xmlns="http://www.w3.org/2000/svg">'
+                . '<image width="1" height="1" href="data:image/png;base64,' . $png . '"/></svg>'],
+            'animated opacity' => ['<svg xmlns="http://www.w3.org/2000/svg"><circle r="4">'
+                . '<animate attributeName="opacity" values="1;0.3;1" dur="2s" repeatCount="indefinite"/>'
+                . '<set attributeName="fill" to="#0af" begin="1s"/></circle></svg>'],
+            'style element with fragment url' => ['<svg xmlns="http://www.w3.org/2000/svg">'
+                . '<style>.a{fill:url(#g);opacity:.5}</style><rect class="a" width="1" height="1"/></svg>'],
+        ];
     }
 
     #[DataProvider('provideMaliciousSvgPayloads')]
@@ -146,6 +173,31 @@ final class SecurityRemediationTest extends TestCase
             'javascript URI' => ['<svg href="javascript:alert(1)"></svg>'],
             'XML entity definition' => ['<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><svg>&xxe;</svg>'],
             'DOCTYPE declaration' => ['<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg></svg>'],
+            'character-reference encoded javascript URI' => ['<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">'
+                . '<a xlink:href="jav&#97;script:alert(1)"><rect width="9" height="9"/></a></svg>'],
+            'javascript URI with embedded tab' => ['<svg xmlns="http://www.w3.org/2000/svg"><image href="java&#9;script:alert(1)"/></svg>'],
+            'foreignObject hosting XHTML' => ['<svg xmlns="http://www.w3.org/2000/svg"><foreignObject width="9" height="9">'
+                . '<iframe xmlns="http://www.w3.org/1999/xhtml" srcdoc="&lt;script&gt;alert(1)&lt;/script&gt;"/></foreignObject></svg>'],
+            'animate rewriting href' => ['<svg xmlns="http://www.w3.org/2000/svg"><animate attributeName="href" values="jav&#x61;script:alert(1)"/></svg>'],
+            'set rewriting xlink:href' => ['<svg xmlns="http://www.w3.org/2000/svg"><set attributeName="xlink:href" to="#x"/></svg>'],
+            'use pointing at an external document' => ['<svg xmlns="http://www.w3.org/2000/svg"><use href="https://evil.example/x.svg#a"/></svg>'],
+            'use pointing at an SVG data URI' => ['<svg xmlns="http://www.w3.org/2000/svg"><use href="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=#a"/></svg>'],
+            'image loading an SVG data URI' => ['<svg xmlns="http://www.w3.org/2000/svg"><image href="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="/></svg>'],
+            'xml-stylesheet processing instruction' => ['<?xml-stylesheet type="text/xsl" href="https://evil.example/x.xsl"?><svg xmlns="http://www.w3.org/2000/svg"/>'],
+            'style element importing a stylesheet' => ['<svg xmlns="http://www.w3.org/2000/svg"><style>@import url(https://evil.example/x.css);</style></svg>'],
+            'style element importing via a CSS escape' => ['<svg xmlns="http://www.w3.org/2000/svg"><style>@\\69mport url(https://evil.example/x.css);</style></svg>'],
+            'XHTML script element' => ['<svg xmlns="http://www.w3.org/2000/svg"><script xmlns="http://www.w3.org/1999/xhtml">alert(1)</script></svg>'],
+            'event handler in a metadata namespace' => ['<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape">'
+                . '<inkscape:x onclick="alert(1)"/></svg>'],
+            'UTF-16 document hiding a DOCTYPE' => ["\xFF\xFE" . mb_convert_encoding(
+                '<!DOCTYPE svg [<!ENTITY a "b">]><svg xmlns="http://www.w3.org/2000/svg">&a;</svg>', 'UTF-16LE', 'UTF-8')],
+            // Decoded as UTF-7 the script sits inside a comment; browsers read the same bytes as UTF-8 and run it.
+            'UTF-7 declaration hiding a script from the parser' => ['<?xml version="1.0" encoding="UTF-7"?><svg xmlns="http://www.w3.org/2000/svg">'
+                . '<desc>+ADwAIQAtAC0-</desc><script>alert(1)</script><desc>+AC0ALQA+-</desc></svg>'],
+            'root element is not svg' => ['<g xmlns="http://www.w3.org/2000/svg"/>'],
+            'style attribute with a CSS escape' => ['<svg xmlns="http://www.w3.org/2000/svg" style="fill:u\\72l(x)"/>'],
+            'javascript URI in an animation value' => ['<svg xmlns="http://www.w3.org/2000/svg"><set attributeName="fill" to="jav&#97;script:alert(1)"/></svg>'],
+            'not well-formed XML' => ['<svg xmlns="http://www.w3.org/2000/svg"><rect></svg>'],
         ];
     }
 
