@@ -34,6 +34,8 @@
 
 </div>
 
+[![Startup in Spotlight: OwnPay on Startup.Talk](https://startup.talk/assets/spotlight/gBQimuiyt8bi2w3j.png?v=1c33ba1e)](https://startup.talk/bangladesh/ownpay/)
+
 <br />
 
 > [!NOTE]
