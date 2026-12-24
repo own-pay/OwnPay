@@ -92,6 +92,40 @@ namespace Tests\Service {
             $this->fs->storePublicUpload($file, 'gateways');
         }
 
+        /** @return array{error: int, name: string, tmp_name: string} */
+        private function fakeUploadedSvg(string $markup): array
+        {
+            $tmp = tempnam(sys_get_temp_dir(), 'op-upload-');
+            file_put_contents($tmp, $markup);
+            return ['error' => UPLOAD_ERR_OK, 'name' => 'logo.svg', 'tmp_name' => $tmp];
+        }
+
+        public function testStorePublicUploadAcceptsPlainSvg(): void
+        {
+            $path = $this->fs->storePublicUpload($this->fakeUploadedSvg(
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>'
+            ), 'brands');
+
+            $this->assertStringEndsWith('.svg', $path);
+            $this->assertFileExists($this->publicUploadsDir . substr($path, strlen('/assets/uploads')));
+        }
+
+        public function testStorePublicUploadRejectsSvgWithEncodedJavascriptLink(): void
+        {
+            $file = $this->fakeUploadedSvg(
+                '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">'
+                . '<a xlink:href="jav&#97;script:alert(document.domain)"><rect width="9" height="9"/></a></svg>'
+            );
+
+            try {
+                $this->fs->storePublicUpload($file, 'brands');
+                $this->fail('An SVG linking to a javascript: URL must not be stored');
+            } catch (\RuntimeException $e) {
+                $this->assertSame('Malicious SVG content detected', $e->getMessage());
+            }
+            $this->assertDirectoryDoesNotExist($this->publicUploadsDir . '/brands');
+        }
+
         public function testStoreUploadStillWritesUnderPrivateStorageDir(): void
         {
             $path = $this->fs->storeUpload($this->fakeUploadedPng(), 'uploads/disputes');

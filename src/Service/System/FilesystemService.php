@@ -35,6 +35,54 @@ final class FilesystemService
     private const ALLOWED_EXTENSIONS = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg', 'ico', 'pdf', 'zip']; // Keep it minimum as possible for security.
 
     /**
+     * SVG elements that only draw. Anything able to host other markup or act as a link
+     * (`script`, `foreignObject`, `a`, `iframe`, ...) is absent on purpose; animation
+     * elements are checked so they cannot retarget an `href`.
+     *
+     * @var list<string>
+     */
+    private const SVG_ALLOWED_ELEMENTS = [
+        'svg', 'g', 'defs', 'symbol', 'use', 'switch', 'view', 'title', 'desc', 'metadata', 'style',
+        'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon',
+        'text', 'tspan', 'textPath', 'image',
+        'clipPath', 'mask', 'pattern', 'marker', 'linearGradient', 'radialGradient', 'stop',
+        'animate', 'set', 'animateTransform', 'animateMotion', 'mpath',
+        'filter', 'feBlend', 'feColorMatrix', 'feComponentTransfer', 'feComposite', 'feConvolveMatrix',
+        'feDiffuseLighting', 'feDisplacementMap', 'feDistantLight', 'feDropShadow', 'feFlood',
+        'feFuncA', 'feFuncB', 'feFuncG', 'feFuncR', 'feGaussianBlur', 'feImage', 'feMerge',
+        'feMergeNode', 'feMorphology', 'feOffset', 'fePointLight', 'feSpecularLighting',
+        'feSpotLight', 'feTile', 'feTurbulence',
+    ];
+
+    /**
+     * Namespaces design tools write editor metadata into. Browsers do not render elements
+     * in them, so they are kept to avoid rejecting ordinary Inkscape, Illustrator or Sketch
+     * exports. XHTML and MathML are deliberately not listed.
+     *
+     * @var list<string>
+     */
+    private const SVG_METADATA_NAMESPACES = [
+        'http://www.w3.org/1999/02/22-rdf-syntax-ns#',
+        'http://purl.org/dc/elements/1.1/',
+        'http://creativecommons.org/ns#',
+        'http://web.resource.org/cc/',
+        'http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd',
+        'http://www.inkscape.org/namespaces/inkscape',
+        'http://www.bohemiancoding.com/sketch/ns',
+    ];
+
+    /**
+     * Declared encodings that libxml and browsers decode to the same markup. For others, such as
+     * UTF-7, browsers fall back to UTF-8 and can run a `<script>` that libxml saw as a comment.
+     *
+     * @var list<string>
+     */
+    private const SVG_ALLOWED_ENCODINGS = ['utf-8', 'us-ascii', 'iso-8859-1'];
+
+    /** Embedded raster images an `<image>` or `<feImage>` may reference. */
+    private const SVG_IMAGE_DATA_URI = '/^data:image\/(png|jpe?g|gif|webp);base64,/';
+
+    /**
      * Initialises the filesystem service.
      *
      * @param string|null $baseDir          Private base folder absolute path. Defaults to the system storage directory.
@@ -117,10 +165,8 @@ final class FilesystemService
         // Add SVG safety check to mitigate Stored XSS and XML attacks
         if ($ext === 'svg') {
             $svgContent = file_get_contents($file['tmp_name']);
-            if ($svgContent !== false) {
-                if ($this->isSvgMalicious($svgContent)) {
-                    throw new \RuntimeException('Malicious SVG content detected');
-                }
+            if ($svgContent === false || $this->isSvgMalicious($svgContent)) {
+                throw new \RuntimeException('Malicious SVG content detected');
             }
         }
 
@@ -243,35 +289,145 @@ final class FilesystemService
     }
 
     /**
-     * Inspects SVG XML payload for XSS scripts, handlers, javascript URIs, or XXE entities.
+     * Decides whether an uploaded SVG could run script when opened directly.
+     *
+     * SVG uploads are served from the application's own origin, so an SVG opened as a
+     * top-level document runs with full access to an admin's session. Substring checks are
+     * not enough here: XML character references (`jav&#97;script:`), `<foreignObject>`
+     * hosting XHTML, and `<animate>` rewriting an `href` all slip past them. The document
+     * is therefore parsed, which decodes every reference, and checked against an
+     * allowlist of elements, namespaces and link targets instead.
      *
      * @param string $content Raw SVG content.
-     * @return bool True if content is deemed malicious.
+     * @return bool True if the content must be rejected.
      */
     private function isSvgMalicious(string $content): bool
     {
+        // DTDs enable entity expansion and external entity loading (XXE); logos never need them.
         $lower = strtolower($content);
-
-        // Block script tag
-        if (str_contains($lower, '<script')) {
+        if (str_contains($lower, '<!doctype') || str_contains($lower, '<!entity')) {
             return true;
         }
 
-        // Block XML entity definitions/DTDs (XXE mitigation)
-        if (str_contains($lower, '<!entity') || str_contains($lower, '<!doctype')) {
+        if (!class_exists(\DOMDocument::class)) {
+            // Without a parser the content cannot be verified, so refuse it.
             return true;
         }
 
-        // Block javascript: URIs
-        if (str_contains($lower, 'javascript:')) {
+        $dom = new \DOMDocument();
+        $previous = libxml_use_internal_errors(true);
+        try {
+            $loaded = $dom->loadXML($content, LIBXML_NONET);
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
+        }
+
+        // A non-UTF-8 encoding can hide a DOCTYPE from the byte check above.
+        if (!$loaded || $dom->doctype !== null) {
             return true;
         }
 
-        // Block inline event handlers (e.g. onload, onclick)
-        if (preg_match('/on[a-z]+\s*=/i', $content)) {
+        if ($dom->encoding !== null && !in_array(strtolower($dom->encoding), self::SVG_ALLOWED_ENCODINGS, true)) {
             return true;
+        }
+
+        $root = $dom->documentElement;
+        if ($root === null || $root->localName !== 'svg' || !$this->isSvgNamespace($root->namespaceURI)) {
+            return true;
+        }
+
+        // An xml-stylesheet processing instruction can pull in XSLT, which runs with the document's origin.
+        $instructions = (new \DOMXPath($dom))->query('//processing-instruction()');
+        if ($instructions === false || $instructions->length > 0) {
+            return true;
+        }
+
+        foreach ($dom->getElementsByTagName('*') as $element) {
+            if (!$this->isSvgElementAllowed($element)) {
+                return true;
+            }
+
+            if ($element->localName === 'style' && $this->isUnsafeCss($element->textContent)) {
+                return true;
+            }
+
+            foreach ($element->attributes as $attribute) {
+                if ($this->isSvgAttributeUnsafe($element, $attribute)) {
+                    return true;
+                }
+            }
         }
 
         return false;
-    } // Add more if there any.
+    }
+
+    /**
+     * Treats a missing namespace as SVG so hand-written files without `xmlns` are still checked
+     * against the element allowlist instead of being waved through.
+     */
+    private function isSvgNamespace(?string $namespace): bool
+    {
+        return $namespace === null || $namespace === 'http://www.w3.org/2000/svg';
+    }
+
+    private function isSvgElementAllowed(\DOMElement $element): bool
+    {
+        if ($this->isSvgNamespace($element->namespaceURI)) {
+            return in_array($element->localName, self::SVG_ALLOWED_ELEMENTS, true);
+        }
+
+        return in_array($element->namespaceURI, self::SVG_METADATA_NAMESPACES, true)
+            || str_starts_with((string) $element->namespaceURI, 'http://ns.adobe.com/');
+    }
+
+    private function isSvgAttributeUnsafe(\DOMElement $element, \DOMAttr $attribute): bool
+    {
+        $name = strtolower($attribute->localName ?? '');
+        // Browsers ignore whitespace and control characters inside a URL scheme.
+        $value = strtolower((string) preg_replace('/[\x00-\x20]+/', '', $attribute->value));
+
+        if (str_starts_with($name, 'on')) {
+            return true;
+        }
+
+        if ($name === 'href') {
+            if (str_starts_with($value, '#')) {
+                return false;
+            }
+            $embedsImage = in_array($element->localName, ['image', 'feImage'], true);
+            return !($embedsImage && preg_match(self::SVG_IMAGE_DATA_URI, $value) === 1);
+        }
+
+        // `<animate attributeName="href" values="javascript:...">` turns a harmless link target
+        // into script after the static checks have run.
+        if ($name === 'attributename' && str_ends_with($value, 'href')) {
+            return true;
+        }
+
+        if ($name === 'style' && $this->isUnsafeCss($value)) {
+            return true;
+        }
+
+        foreach (['javascript:', 'vbscript:', 'data:text/html', 'data:application/', 'data:image/svg'] as $scheme) {
+            if (str_contains($value, $scheme)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function isUnsafeCss(string $css): bool
+    {
+        $css = strtolower((string) preg_replace('/[\x00-\x20]+/', '', $css));
+        // A backslash starts a CSS escape, which can spell any of the others (`@\69mport`).
+        foreach (['\\', '@import', 'javascript:', 'vbscript:', 'expression(', '-moz-binding', 'behavior:'] as $needle) {
+            if (str_contains($css, $needle)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }
