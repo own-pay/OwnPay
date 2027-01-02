@@ -256,6 +256,17 @@ final class PaymentLinkCheckoutController
             return $this->renderExpired($brandId);
         }
 
+        // Same usage and expiry limits as show(): this endpoint is directly reachable.
+        $maxUsesVal = $link['max_uses'] ?? 0;
+        $maxUses = is_scalar($maxUsesVal) ? (int) $maxUsesVal : 0;
+        $useCountVal = $link['use_count'] ?? 0;
+        $useCount = is_scalar($useCountVal) ? (int) $useCountVal : 0;
+        $expiresAtVal = $link['expires_at'] ?? '';
+        $expiresAt = is_string($expiresAtVal) ? $expiresAtVal : '';
+        if (($maxUses > 0 && $useCount >= $maxUses) || ($expiresAt && DateHelper::isPast($expiresAt))) {
+            return $this->renderExpired($brandId);
+        }
+
         $amountRaw = $req->post('amount', '0');
         $amountStr = is_string($amountRaw) ? $amountRaw : '0';
         if (!is_numeric($amountStr)) {
